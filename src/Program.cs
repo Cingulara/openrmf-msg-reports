@@ -2,7 +2,9 @@
 // Licensed under the GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007 license. See LICENSE file in the project root for full license information.
 using System;
 using System.Collections.Generic;
-using NATS.Client;
+using System.Threading.Tasks;
+using NATS.Net;
+using NATS.Client.Core;
 using System.Text;
 using NLog;
 using NLog.Config;
@@ -19,7 +21,7 @@ namespace openrmf_msg_report
 {
     class Program
     {
-        static void Main(string[] args)
+        static async Task Main(string[] args)
         {
             // Configure MongoDB GUID serialization for legacy compatibility
             BsonSerializer.RegisterSerializer(new GuidSerializer(GuidRepresentation.CSharpLegacy));
@@ -57,51 +59,17 @@ namespace openrmf_msg_report
             }
             LogManager.ReconfigExistingLoggers();
             
-            // Create a new connection factory to create a connection.
-            ConnectionFactory cf = new ConnectionFactory();
-            // add the options for the server, reconnecting, and the handler events
-            Options opts = ConnectionFactory.GetDefaultOptions();
-            opts.MaxReconnect = -1;
-            opts.ReconnectWait = 2000;
-            opts.Name = "openrmf_msg_report";
-            opts.Url = Environment.GetEnvironmentVariable("NATSSERVERURL");
-            opts.AsyncErrorEventHandler += (sender, events) =>
-            {
-                logger.Info("NATS client error. Server: {0}. Message: {1}. Subject: {2}", events.Conn.ConnectedUrl, events.Error, events.Subscription.Subject);
-            };
-
-            opts.ServerDiscoveredEventHandler += (sender, events) =>
-            {
-                logger.Info("A new server has joined the cluster: {0}", events.Conn.DiscoveredServers);
-            };
-
-            opts.ClosedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Closed: {0}", events.Conn.ConnectedUrl);
-            };
-
-            opts.ReconnectedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Reconnected: {0}", events.Conn.ConnectedUrl);
-            };
-
-            opts.DisconnectedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Disconnected: {0}", events.Conn.ConnectedUrl);
-            };
-            
-            // Creates a live connection to the NATS Server with the above options
-            IConnection c = cf.CreateConnection(opts);
+            await using NatsClient c = RecordGenerator.GetNATSClient();
 
             // update all report data when a system is deleted
             // openrmf.system.delete -- delete all system data for reporting based on the payload of System ID
             // get the ID, query for the system, delete all data
-            EventHandler<MsgHandlerEventArgs> deleteSystemData = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> deleteSystemData = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info("NATS Delete all System Data: {0}", natsargs.Message.Subject);
-                    logger.Info("NATS System Group ID: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("NATS Delete all System Data: {0}", natsargs.Subject);
+                    logger.Info("NATS System Group ID: {0}",Encoding.UTF8.GetString(natsargs.Data));
                     
                     // setup the MondoDB connection
                     Settings s = new Settings();
@@ -111,7 +79,7 @@ namespace openrmf_msg_report
                     }
                     // setup the database repo for reports to delete from
                     ReportRepository _reportRepo = new ReportRepository(s);
-                    string systemGroupId = Encoding.UTF8.GetString(natsargs.Message.Data);
+                    string systemGroupId = Encoding.UTF8.GetString(natsargs.Data);
                     if (!string.IsNullOrEmpty(systemGroupId) ) {
                         bool deleted = _reportRepo.DeletePatchScanDataBySystemGroup(systemGroupId).Result;
                         if (deleted) {
@@ -122,7 +90,7 @@ namespace openrmf_msg_report
                         }
                     }
                     else {
-                        logger.Warn("Warning: No System Group ID passed in when deleting System Report Patch Data system {0}", natsargs.Message.Subject);
+                        logger.Warn("Warning: No System Group ID passed in when deleting System Report Patch Data system {0}", natsargs.Subject);
                     }
                 }
                 catch (Exception ex) {
@@ -134,12 +102,12 @@ namespace openrmf_msg_report
             // update all report data when a checklist is deleted
             // openrmf.system.delete -- delete all system data for reporting based on the payload of System ID
             // get the ID, query for the system, delete all data
-            EventHandler<MsgHandlerEventArgs> deleteChecklistVulnerabilities = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> deleteChecklistVulnerabilities = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info("NATS Delete Checklist Vulnerabilities: {0}", natsargs.Message.Subject);
-                    logger.Info("NATS Checklist ID data: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("NATS Delete Checklist Vulnerabilities: {0}", natsargs.Subject);
+                    logger.Info("NATS Checklist ID data: {0}",Encoding.UTF8.GetString(natsargs.Data));
                     
                     // setup the MondoDB connection
                     Settings s = new Settings();
@@ -149,7 +117,7 @@ namespace openrmf_msg_report
                     }
                     // setup the database repo for reports to delete from
                     ReportRepository _reportRepo = new ReportRepository(s);
-                    string artifactId = Encoding.UTF8.GetString(natsargs.Message.Data);
+                    string artifactId = Encoding.UTF8.GetString(natsargs.Data);
                     if (!string.IsNullOrEmpty(artifactId) ) {
                         bool deleted = _reportRepo.DeleteChecklistVulnerabilityData(artifactId).Result;
                         if (deleted) {
@@ -160,7 +128,7 @@ namespace openrmf_msg_report
                         }
                     }
                     else {
-                        logger.Warn("Warning: No Artifact ID {0} passed in when deleting Checklist Vulnerability Data", natsargs.Message.Subject);
+                        logger.Warn("Warning: No Artifact ID {0} passed in when deleting Checklist Vulnerability Data", natsargs.Subject);
                     }
                 }
                 catch (Exception ex) {
@@ -171,12 +139,12 @@ namespace openrmf_msg_report
 
             // update the Nessus ACAS Patch Data listing in the database
             // openrmf.system.patchscan -- take the system group ID from the data and process away
-            EventHandler<MsgHandlerEventArgs> updateSystemPatchScanData = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> updateSystemPatchScanData = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info("NATS Update Nessus Patch Data: {0}", natsargs.Message.Subject);
-                    logger.Info("NATS System Group ID: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("NATS Update Nessus Patch Data: {0}", natsargs.Subject);
+                    logger.Info("NATS System Group ID: {0}",Encoding.UTF8.GetString(natsargs.Data));
                     
                     SystemGroup sg;
                     // setup the MondoDB connection
@@ -187,7 +155,7 @@ namespace openrmf_msg_report
                     }
                     // setup the database repo
                     SystemGroupRepository _systemGroupRepo = new SystemGroupRepository(s);
-                    sg = _systemGroupRepo.GetSystemGroup(Encoding.UTF8.GetString(natsargs.Message.Data)).Result;
+                    sg = _systemGroupRepo.GetSystemGroup(Encoding.UTF8.GetString(natsargs.Data)).Result;
                     if (sg != null) {
                         // use the Report database connection
                         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("REPORTDBTYPE")) || Environment.GetEnvironmentVariable("REPORTDBTYPE").ToLower() == "mongo") {
@@ -209,30 +177,30 @@ namespace openrmf_msg_report
                                     logger.Info("Report Message Client: Added scan plugin data for system group {0}", sg.InternalId.ToString());
                                 }
                             } else {
-                                logger.Warn("Warning: Nessus Data loading was empty for System Group {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                                logger.Warn("Warning: Nessus Data loading was empty for System Group {0}", Encoding.UTF8.GetString(natsargs.Data));
                             }
                         } else {
-                            logger.Warn("Warning: Nessus Data is empty for System Group {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                            logger.Warn("Warning: Nessus Data is empty for System Group {0}", Encoding.UTF8.GetString(natsargs.Data));
                         }
                     } 
                     else {
-                        logger.Warn("Warning: bad System Group ID when updating the patch data {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                        logger.Warn("Warning: bad System Group ID when updating the patch data {0}", Encoding.UTF8.GetString(natsargs.Data));
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error retrieving system group record for system group id {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error retrieving system group record for system group id {0}", Encoding.UTF8.GetString(natsargs.Data));
                 }
             };
             
             // Setup a new Score record based on a new checklist uploaded
             // This is called from the Upload API to say "hey I have a new checklist, score it"
-            EventHandler<MsgHandlerEventArgs> newChecklistVulnerabilities = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> newChecklistVulnerabilities = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info("New NATS subject: {0}", natsargs.Message.Subject);
-                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("New NATS subject: {0}", natsargs.Subject);
+                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(natsargs.Data));
                     Settings s = new Settings();
                     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SYSTEMDBTYPE")) || Environment.GetEnvironmentVariable("SYSTEMDBTYPE").ToLower() == "mongo") {
                         s.ConnectionString = Environment.GetEnvironmentVariable("SYSTEMDBCONNECTION");
@@ -241,7 +209,7 @@ namespace openrmf_msg_report
                     // setup the database repo
                     ArtifactRepository _artifactRepo = new ArtifactRepository(s);
                     // get the checklist
-                    Artifact checklist =  _artifactRepo.GetArtifact(Encoding.UTF8.GetString(natsargs.Message.Data)).Result;
+                    Artifact checklist =  _artifactRepo.GetArtifact(Encoding.UTF8.GetString(natsargs.Data)).Result;
                     if (!string.IsNullOrEmpty(checklist.rawChecklist))
                         checklist.CHECKLIST = ChecklistLoader.LoadChecklist(checklist.rawChecklist);
                     // process it
@@ -330,18 +298,18 @@ namespace openrmf_msg_report
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving new scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving new scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Data));
                 }
             };
 
             // Update Checklist Vulnerability records based on an updated checklist uploaded
             // This is called from the Save API to say "hey I have updated a VULN record, you may want to update your reports"
-            EventHandler<MsgHandlerEventArgs> updateChecklistVulnerabilities = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> updateChecklistVulnerabilities = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info(natsargs.Message.Subject);
-                    logger.Info(Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info(natsargs.Subject);
+                    logger.Info(Encoding.UTF8.GetString(natsargs.Data));
                     // setup the Checklist database repo
                     Settings s = new Settings();
                     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SYSTEMDBTYPE")) || Environment.GetEnvironmentVariable("SYSTEMDBTYPE").ToLower() == "mongo") {
@@ -358,7 +326,7 @@ namespace openrmf_msg_report
                     }
                     ReportRepository _reportRepo = new ReportRepository(s);
                     // get the checklist
-                    Artifact checklist = _artifactRepo.GetArtifact(Encoding.UTF8.GetString(natsargs.Message.Data)).Result;
+                    Artifact checklist = _artifactRepo.GetArtifact(Encoding.UTF8.GetString(natsargs.Data)).Result;
 
                     if (checklist.CHECKLIST == null)
                         checklist.CHECKLIST = ChecklistLoader.LoadChecklist(checklist.rawChecklist);
@@ -447,17 +415,17 @@ namespace openrmf_msg_report
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Data));
                 }
             };
 
             // update the Nessus ACAS Patch Data listing in the database
             // openrmf.report.refresh.nessuspatchdata
-            EventHandler<MsgHandlerEventArgs> refreshNessusPatchData = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> refreshNessusPatchData = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info("NATS Report Refresh Nessus Patch Data: {0}", natsargs.Message.Subject);
+                    logger.Info("NATS Report Refresh Nessus Patch Data: {0}", natsargs.Subject);
                     IEnumerable<SystemGroup> systems;
                     // setup the MondoDB connection
                     Settings s = new Settings();
@@ -490,10 +458,10 @@ namespace openrmf_msg_report
                                         logger.Info("Report Message Client: Added scan plugin data for system group {0}", sg.InternalId.ToString());
                                     }
                                 } else {
-                                    logger.Warn("Warning: Nessus Data loading was empty for refreshNessusPatchData System Group {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                                    logger.Warn("Warning: Nessus Data loading was empty for refreshNessusPatchData System Group {0}", Encoding.UTF8.GetString(natsargs.Data));
                                 }
                             } else {
-                                logger.Warn("Warning: Nessus Data is empty for refreshNessusPatchData System Group {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                                logger.Warn("Warning: Nessus Data is empty for refreshNessusPatchData System Group {0}", Encoding.UTF8.GetString(natsargs.Data));
                             }
                         }
                     } 
@@ -509,12 +477,12 @@ namespace openrmf_msg_report
 
             // Setup an updated Score record based on an updated checklist uploaded
             // This is called from the Upload API to say "hey I have an updated checklist, you may want to update your scoring"
-            EventHandler<MsgHandlerEventArgs> updateSingleVulnerability = (sender, natsargs) =>
+            Action<NatsMsg<byte[]>> updateSingleVulnerability = natsargs =>
             {
                 try {
                     // print the message
-                    logger.Info(natsargs.Message.Subject);
-                    logger.Info(Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info(natsargs.Subject);
+                    logger.Info(Encoding.UTF8.GetString(natsargs.Data));
                     // setup the Checklist database repo
                     Settings s = new Settings();
                     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SYSTEMDBTYPE")) || Environment.GetEnvironmentVariable("SYSTEMDBTYPE").ToLower() == "mongo") {
@@ -531,7 +499,7 @@ namespace openrmf_msg_report
                     }
                     ReportRepository _reportRepo = new ReportRepository(s);
                     // get the data
-                    Dictionary<string, string> vulnAttributes = JsonConvert.DeserializeObject<Dictionary<string, string>>(Compression.DecompressString(Encoding.UTF8.GetString(natsargs.Message.Data)));
+                    Dictionary<string, string> vulnAttributes = JsonConvert.DeserializeObject<Dictionary<string, string>>(Compression.DecompressString(Encoding.UTF8.GetString(natsargs.Data)));
                     if (vulnAttributes != null) {
                         Artifact checklist = _artifactRepo.GetArtifact(vulnAttributes["artifactId"]).Result;
                         // process it
@@ -565,27 +533,33 @@ namespace openrmf_msg_report
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Data));
                 }
             };
 
             // setup of all subscriber agents and methods
             logger.Info("Report Message Client: setting up the OpenRMF System Delete for Report subscription");
-            IAsyncSubscription asyncSystemDelete = c.SubscribeAsync("openrmf.system.delete", deleteSystemData);
             logger.Info("Report Message Client: setting up the OpenRMF Nessus ACAS Patch Scan for Report subscription");
-            IAsyncSubscription asyncSystemPatchScan = c.SubscribeAsync("openrmf.system.patchscan", updateSystemPatchScanData);
             logger.Info("Report Message Client: setting up the OpenRMF new vulnerabilities subscriptions");
-            IAsyncSubscription asyncNewChecklist = c.SubscribeAsync("openrmf.checklist.save.new", newChecklistVulnerabilities);
             logger.Info("Report Message Client: setting up the OpenRMF update vulnerabilities subscriptions");
-            IAsyncSubscription asyncUpdateChecklist = c.SubscribeAsync("openrmf.checklist.save.update", updateChecklistVulnerabilities);
             logger.Info("Report Message Client: setting up the OpenRMF delete checklist vulnerabilities subscriptions");
-            IAsyncSubscription asyncChecklistDelete = c.SubscribeAsync("openrmf.checklist.delete", deleteChecklistVulnerabilities);
             logger.Info("Report Message Client: setting up the OpenRMF update single vulnerability subscriptions");
-            IAsyncSubscription asyncVulnerabilityUpdate = c.SubscribeAsync("openrmf.checklist.save.vulnerability.update", updateSingleVulnerability);
-
             // refresh data subscriptions
             logger.Info("Report Message Client: setting up the OpenRMF refresh Nessus Patch Data subscription");
-            IAsyncSubscription asyncRefreshNessusPatchData = c.SubscribeAsync("openrmf.report.refresh.nessuspatchdata", refreshNessusPatchData);
+            await Task.WhenAll(
+                SubscribeAsync(c, "openrmf.system.delete", deleteSystemData),
+                SubscribeAsync(c, "openrmf.system.patchscan", updateSystemPatchScanData),
+                SubscribeAsync(c, "openrmf.checklist.save.new", newChecklistVulnerabilities),
+                SubscribeAsync(c, "openrmf.checklist.save.update", updateChecklistVulnerabilities),
+                SubscribeAsync(c, "openrmf.checklist.delete", deleteChecklistVulnerabilities),
+                SubscribeAsync(c, "openrmf.checklist.save.vulnerability.update", updateSingleVulnerability),
+                SubscribeAsync(c, "openrmf.report.refresh.nessuspatchdata", refreshNessusPatchData));
+        }
+
+        private static async Task SubscribeAsync(NatsClient client, string subject, Action<NatsMsg<byte[]>> handler)
+        {
+            await foreach (NatsMsg<byte[]> message in client.SubscribeAsync<byte[]>(subject))
+                handler(message);
         }
 
         private static ObjectId GetInternalId(string id)
