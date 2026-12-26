@@ -5,7 +5,7 @@ using NATS.Net;
 using NATS.Client.Core;
 using System.Threading.Tasks;
 using System.Threading;
-
+ 
 namespace openrmf_msg_report.Classes
 {
     public static class RecordGenerator

@@ -11,15 +11,15 @@ Messaging service to respond to internal API requests to receive Nessus, artifac
 * openrmf.report.refresh.nessuspatchdata - refresh the Nessus ACAS patch data across all systems
 
 ## Running the NATS docker images
-* docker run --rm --name nats-main -p 4222:4222 -p 6222:6222 -p 8222:8222 nats:2.1.2-linux
-* this is the default and lets you run a NATS server version 2.x
-* just runs in memory and no streaming
+* docker run --rm --name nats-main -p 4222:4222 -p 6222:6222 -p 8222:8222 nats:2.15.4-alpine3.25
+* this is the default and lets you run a NATS server version 2.x (as of 12/2026)
+* just runs in memory and no streaming (that is separate)
 
 ## What is required
 * .NET 10.x
-* running `dotnet add package NATS.Net --version 3.3.1` to add the package
+* running `dotnet add package NATS.Net` to add the package
 * dotnet restore to pull in all required libraries
-* The C# NATS.Net client library
+* The C# NATS.Net library 
 
 ## Making your local Docker image
 * make build
