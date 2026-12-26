@@ -75,6 +75,12 @@ namespace openrmf_msg_report.Classes
                 Console.WriteLine($"NATS reconnect attempt failed: {args}");
                 await Task.CompletedTask;
             };
+
+            connection.MessageDropped += async (sender, args) =>
+            {
+                Console.WriteLine($"NATS message dropped: {args}");
+                await Task.CompletedTask;
+            };
             return natsClient;
         }
         #endregion
